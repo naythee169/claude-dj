@@ -27,6 +27,8 @@ from pathlib import Path
 import numpy as np
 import pedalboard as pb
 import pyloudnorm
+import scipy.ndimage
+import scipy.signal
 
 from . import analyze as analysis_mod
 from . import audio, theory
@@ -188,6 +190,30 @@ def split_bands(y: np.ndarray, hz: float = BASS_SPLIT_HZ) -> tuple[np.ndarray, n
     return low, y - low
 
 
+def true_peak(y: np.ndarray, oversample: int = 4) -> float:
+    """Peak including the overs between samples (what an MP3 decoder or DAC will produce)."""
+    if not y.size:
+        return 0.0
+    up = scipy.signal.resample_poly(y, oversample, 1, axis=-1) if y.shape[-1] > 16 else y
+    return float(max(np.max(np.abs(up)), np.max(np.abs(y))))
+
+
+def brickwall(y: np.ndarray, ceiling_db: float, window_ms: float = 15.0) -> np.ndarray:
+    """Look-ahead peak limiter that never lets a sample past the ceiling.
+
+    The gain each sample needs is held at its minimum over a window, then smoothed with a moving
+    average of the same width, so the gain is already down when a peak arrives and never jumps.
+    (pedalboard's Limiter adds make-up gain and overshoots its threshold by 2-3 dB on sharp
+    drums, so it can't be used as a ceiling.)"""
+    ceiling = audio.db_to_gain(ceiling_db)
+    env = np.max(np.abs(y), axis=0)
+    need = np.minimum(1.0, ceiling / np.maximum(env, 1e-9))
+    w = max(1, int(SR * window_ms / 1000))
+    held = scipy.ndimage.minimum_filter1d(need, size=2 * w + 1, mode="nearest")
+    gain = np.convolve(held, np.ones(w) / w, mode="same")
+    return (y * np.minimum(gain, need)[None, :]).astype(np.float32)
+
+
 def master_chain(y: np.ndarray, master: dict | None) -> tuple[np.ndarray, dict, list[str]]:
     master = master or {}
     warnings = []
@@ -197,21 +223,30 @@ def master_chain(y: np.ndarray, master: dict | None) -> tuple[np.ndarray, dict, 
     meter = pyloudnorm.Meter(SR)
     target = master.get("lufs", -10.0)
     ceiling = master.get("ceiling_db", -1.0)
-    before = float(meter.integrated_loudness(y.T)) if y.shape[1] > SR else float("-inf")
-    if np.isfinite(before) and target is not None:
-        y = y * audio.db_to_gain(target - before)
-    y = pb.Pedalboard([pb.Limiter(threshold_db=ceiling, release_ms=80)])(y.astype(np.float32), SR)
-    peak = float(np.max(np.abs(y))) if y.size else 0.0
     ceiling_gain = audio.db_to_gain(ceiling)
-    if peak > ceiling_gain:  # limiter overshoot on very fast transients
-        y = y * (ceiling_gain / peak)
+    before = float(meter.integrated_loudness(y.T)) if y.shape[1] > SR else float("-inf")
+    # Push into the limiter, re-measure, and correct the drive: limiting takes some loudness away.
+    drive = target - before if (np.isfinite(before) and target is not None) else 0.0
+    src = y.astype(np.float32)
+    for _ in range(5):
+        out = brickwall(src * audio.db_to_gain(drive), ceiling - 0.3)
+        peak = true_peak(out)
+        if peak > ceiling_gain:  # overs between samples
+            out = out * (ceiling_gain / peak)
+        if target is None or not np.isfinite(before) or out.shape[1] <= SR:
+            break
+        got = float(meter.integrated_loudness(out.T))
+        if not np.isfinite(got) or abs(got - target) < 0.1:
+            break
+        drive += target - got
+    y = out
     after = float(meter.integrated_loudness(y.T)) if y.shape[1] > SR else float("-inf")
     if target is not None and np.isfinite(after) and after < target - 1.5:
         warnings.append(f"master: could only reach {after:.1f} LUFS of the {target} asked for "
                         f"without passing the {ceiling} dB ceiling")
     return y.astype(np.float32), {
         "lufs_before_master": round(before, 2), "lufs": round(after, 2),
-        "peak_dbfs": round(float(20 * np.log10(np.max(np.abs(y)) + 1e-9)), 2)}, warnings
+        "peak_dbfs": round(float(20 * np.log10(true_peak(y) + 1e-9)), 2)}, warnings
 
 
 # ---------------------------------------------------------------- rendering
@@ -376,7 +411,8 @@ def render(recipe: dict, cache_dir: str | Path | None = None, master: bool = Tru
             "id": seg["id"], "source": seg["source"],
             "out_start_bar": round(start / bar_out, 3), "out_bars": seg["to_bar"] - seg["from_bar"],
             "out_start_s": round(start / SR, 3), "out_end_s": round((start + n_body) / SR, 3),
-            "transition_in": {"type": ttype, "bars": _transition_bars(seg)} if i else None,
+            "transition_in": ({"type": ttype, "bars": _transition_bars(seg)}
+                              if i and not (not n_tr and _continues(prev[0], seg)) else None),
             "pitch_semitones": float(semis), "stretch": round(tempo / analyses[seg["source"]]["bpm"], 4),
         })
 

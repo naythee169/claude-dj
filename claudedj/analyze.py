@@ -173,10 +173,17 @@ def find_sections(y: np.ndarray, sr: int, bar_times: np.ndarray, rms_db_per_bar:
         is_peak = novelty[i] >= novelty[max(0, i - 2):i + 3].max()
         if is_peak and all(abs(i - b) >= 4 for b in bounds):
             bounds.append(int(i))
-    # Snap to 4-bar phrases where one is within a bar; DJ edits land on phrases.
-    edges = sorted({4 * round(b / 4) if abs(b - 4 * round(b / 4)) <= 1 else b for b in bounds})
-    edges = [b for b in edges if b < n_bars] + [n_bars]
+    # The novelty peak is only accurate to about a bar, so move each boundary to the bar next to
+    # it with the biggest jump in level. DJ edits land on 4-bar phrases, so a phrase start wins
+    # a near tie, but a clearly bigger jump wins outright: real songs don't always phrase from
+    # bar 0 (a pickup bar, a 2-bar break), and a drop on bar 37 must not be called bar 36.
     levels = np.array(rms_db_per_bar)
+    def score(b: int) -> float:
+        jump = abs(levels[b] - levels[b - 1]) if 0 < b < len(levels) else 0.0
+        return jump + (1.0 if b % 4 == 0 else 0.0)
+    edges = sorted({0} | {max((c for c in (b - 1, b, b + 1) if 0 < c < n_bars), key=score)
+                          for b in bounds if b > 0})
+    edges = [b for b in edges if b < n_bars] + [n_bars]
     lo, hi = np.percentile(levels, 33), np.percentile(levels, 66)
     sections = []
     for start, end in zip(edges[:-1], edges[1:]):

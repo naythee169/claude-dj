@@ -56,9 +56,11 @@ my-mix/
 - **Key.** Krumhansl-Kessler profiles on the harmonic part of the signal, with the
   bass note deciding between relative major and minor.
 - **Sections.** Bar-by-bar timbre and level similarity, split with a checkerboard novelty
-  curve and snapped to 4-bar phrases.
+  curve, then moved to the neighbouring bar with the biggest level change (a 4-bar phrase
+  start wins a near tie, so a drop on bar 37 stays on bar 37).
 - **Rendering.** pedalboard's built-in Rubber Band for tempo and pitch, pedalboard filters
-  for EQ, pyloudnorm for loudness, ffmpeg for MP3.
+  for EQ, pyloudnorm for loudness, a look-ahead brickwall limiter that holds the peak
+  ceiling (measured between samples too, so MP3s don't clip), ffmpeg for MP3.
 
 ## Tests
 
