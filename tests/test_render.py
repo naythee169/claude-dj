@@ -1,4 +1,5 @@
 import numpy as np
+import pyloudnorm
 import pytest
 
 from claudedj import analyze, audio, render
@@ -28,8 +29,11 @@ def test_length_lands_on_the_bar_grid(songs, tmp_path):
 
 def test_master_hits_loudness_and_ceiling(songs, tmp_path):
     result = render.render(recipe(songs), cache_dir=tmp_path)
-    assert result.loudness["lufs"] == pytest.approx(-10, abs=1.0)
-    assert np.max(np.abs(result.audio)) <= audio.db_to_gain(-1.0) + 1e-4
+    assert result.loudness["lufs"] == pytest.approx(-10, abs=0.5)
+    assert render.true_peak(result.audio) <= audio.db_to_gain(-1.0) + 1e-4
+    # the measured loudness is the real loudness of the output, not a pre-limiter guess
+    meter = pyloudnorm.Meter(audio.DEFAULT_SR)
+    assert meter.integrated_loudness(result.audio.T) == pytest.approx(result.loudness["lufs"], abs=0.05)
 
 
 def test_rendered_mix_has_target_tempo(songs, tmp_path):

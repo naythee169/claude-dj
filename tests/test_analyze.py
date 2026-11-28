@@ -1,3 +1,4 @@
+import numpy as np
 import json
 
 import pytest
@@ -27,6 +28,16 @@ def test_sections_follow_arrangement(tmp_path):
     drop = next(s for s in result["sections"] if s["start_bar"] == 16)
     assert drop["energy"] == "high"
     assert result["sections"][0]["energy"] == "low"
+
+
+def test_sections_snap_to_phrases_that_start_after_a_pickup_bar(tmp_path):
+    # one extra intro bar in front: the sections now start on bars 1, 9, 17, 25, and
+    # snapping to multiples of 4 must not pull them a bar early
+    song = synth.make_song(bpm=126, key="D minor", bars=32, seed=4)
+    bar = int(round(240 / 126 * audio.DEFAULT_SR))
+    path = audio.save(tmp_path / "pickup.mp3", np.concatenate([song[:, :bar], song], axis=1))
+    starts = [s["start_bar"] for s in analyze.analyze(path)["sections"]]
+    assert starts == [0, 9, 17, 25]
 
 
 def test_analyze_to_dir_writes_json_and_png(songs, tmp_path):
