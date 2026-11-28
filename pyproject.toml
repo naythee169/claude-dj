@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "claude-dj"
+version = "0.1.0"
+description = "Analyze songs, render remixes from recipe files, and keep a version tree of mixes."
+requires-python = ">=3.10"
+dependencies = [
+  "numpy>=1.24",
+  "scipy>=1.10",
+  "librosa>=0.10",
+  "pedalboard>=0.9",
+  "pyloudnorm>=0.1.1",
+  "soundfile>=0.12",
+  "matplotlib>=3.7",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+claude-dj = "claudedj.cli:main"
+
+[tool.setuptools]
+packages = ["claudedj"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = ["ignore::UserWarning", "ignore::FutureWarning"]
