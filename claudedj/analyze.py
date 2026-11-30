@@ -70,7 +70,47 @@ def estimate_tempo_and_beats(y: np.ndarray, sr: int) -> tuple[float, np.ndarray,
     def z(x):
         return (x[:n] - x[:n].mean()) / (x[:n].std() + 1e-9)
     bpm, grid = fit_beat_grid(z(onset_env) + 2 * z(low_env), sr, len(y) / sr, _fold_bpm(hint))
-    return bpm, grid, onset_env
+    return bpm, refine_grid_to_attacks(y, sr, grid), onset_env
+
+
+def refine_grid_to_attacks(y: np.ndarray, sr: int, grid: np.ndarray, before: float = 0.08,
+                           after: float = 0.04) -> np.ndarray:
+    """Shift the whole grid so beats sit on the start of the kick, not on the onset-strength peak.
+
+    Onset strength is computed on 23 ms frames and peaks after the attack, so the fitted grid
+    lands 20-40 ms behind the real hits on real songs. Cutting on that grid chops the front off a
+    drop's first kick and makes it sound late. For each beat, find the steepest rise of the low end
+    (below 200 Hz) in a short window around it, and move the grid by the median offset.
+    """
+    if len(grid) < 8:
+        return grid
+    b, a = _butter_lowpass(200.0, sr)
+    from scipy.signal import lfilter
+    low = np.abs(lfilter(b, a, y))
+    k = max(1, int(0.002 * sr))
+    env = np.convolve(low, np.ones(k) / k, mode="same")
+    rise = np.diff(env, prepend=env[0])
+    offsets = []
+    for t in grid:
+        i0, i1 = int((t - before) * sr), int((t + after) * sr)
+        if i0 < 0 or i1 >= len(y):
+            continue
+        seg = env[i0:i1]
+        if seg.max() < 1e-4 or seg.max() < 3 * (np.median(seg) + 1e-9):
+            continue  # no clear hit here (breakdown, silence)
+        offsets.append((i0 + int(np.argmax(rise[i0:i1]))) / sr - t)
+    if len(offsets) < 8:
+        return grid
+    shift = float(np.median(offsets))
+    if abs(shift) > before:
+        return grid
+    grid = grid + shift
+    return np.clip(grid, 0.0, None)  # a beat nudged a hair before 0 s stays at 0
+
+
+def _butter_lowpass(cutoff: float, sr: int, order: int = 2):
+    from scipy.signal import butter
+    return butter(order, cutoff / (sr / 2), btype="low")
 
 
 def find_downbeat_phase(y: np.ndarray, sr: int, beat_times: np.ndarray, beats_per_bar: int = 4) -> int:
